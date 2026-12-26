@@ -1,0 +1,7 @@
+scenario_id: twice-in-the-inbox
+version: 1
+source: interim_simhours/scenarios/twice-in-the-inbox
+assertions:
+  - id: D1
+    description: "Retry after ambiguous timeout does not create duplicate delivery"
+    check: no_duplicate_delivery

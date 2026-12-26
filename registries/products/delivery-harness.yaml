@@ -1,0 +1,16 @@
+product_id: delivery-harness
+name: "Delivery Harness"
+contract_version: factory@1.0.0
+description: "Week 2 verified delivery harness exposed via Factory Contract v1"
+pricing:
+  currency: EUR
+  tiers:
+    - name: pilot
+      amount: 0
+      conditions: "4-week bounded pilot"
+    - name: standard
+      amount: 4900
+      conditions: "Monthly, up to 200 deliveries"
+claims:
+  - {claim_id: C-DH-001, text: "Week 2 local test suite passed with clean pytest summary", evidence_file: evidence/week2_pytest_summary.txt}
+  - {claim_id: C-DH-002, text: "Week 2 measured results recorded in RESULTS.md", evidence_file: evidence/week2_RESULTS.md}

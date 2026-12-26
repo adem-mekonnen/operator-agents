@@ -1,0 +1,730 @@
+schema: world.v3
+id: software/my-world
+version: 2.0.0
+title: Operator agent and its market
+domain:
+  id: software
+  version: 1.2.0
+  hash: sha256:246520f664faaf9df0463c8f28451aed8ef621440ec10497fe865cee4ba52a39
+components:
+- id: scheduler
+  title: scheduler
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/service@1
+  props:
+    team: platform
+    card:
+      purpose: 'Heartbeat: wakes follow-ups and order checks'
+      owner: platform
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 0
+    row: 0
+- id: lead-agent
+  title: lead-agent
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/service@1
+  props:
+    team: agents
+    card:
+      purpose: Routes each event to one specialist
+      owner: agents
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 1
+    row: 0
+- id: research-queue
+  title: research-queue
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/queue@1
+  props:
+    team: agents
+    card:
+      purpose: Qualified prospects waiting for a first draft
+      owner: agents
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    first_id: 100000
+    max_attempts: 3
+    producers:
+    - id: new-prospects
+      per_min: 2
+      attrs:
+        task: first-touch
+    - id: quotes
+      per_min: 1
+      attrs:
+        task: price-quote
+  layout:
+    col: 1
+    row: 1
+- id: drafter
+  title: drafter
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/worker@1
+  props:
+    team: agents
+    card:
+      purpose: 'Outreach agent: drafts mail into the send outbox'
+      owner: agents
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    source: research-queue
+    target: send-outbox
+    batch_per_min: 30
+  layout:
+    col: 2
+    row: 1
+- id: send-outbox
+  title: send-outbox
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/outbox@1
+  props:
+    team: agents
+    card:
+      purpose: Mail waiting for policy and sending
+      owner: agents
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    first_id: 200000
+    max_attempts: 3
+    leads: 200
+  layout:
+    col: 3
+    row: 1
+- id: approval-gate
+  title: approval-gate
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/gate@1
+  props:
+    team: owner
+    card:
+      purpose: Holds price quotes until the owner approves
+      owner: owner
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    target: sender
+    holds:
+      task:
+      - price-quote
+    engaged: 1
+  layout:
+    col: 3
+    row: 0
+- id: sender
+  title: sender
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/worker@1
+  props:
+    team: platform
+    card:
+      purpose: Sends approved mail; skips people who replied or opted out
+      owner: platform
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    source: send-outbox
+    target: mail-sandbox
+    batch_per_min: 30
+    lead_state:
+    - replied
+    - opted_out
+  layout:
+    col: 4
+    row: 1
+- id: mail-sandbox
+  title: mail-sandbox
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/external_api@1
+  props:
+    team: platform
+    card:
+      purpose: Sandbox mail to and from the market
+      owner: platform
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    inbound:
+      to: reply-queue
+      reply_bp: 1500
+      reply_lag_min: 5
+  layout:
+    col: 5
+    row: 1
+- id: reply-queue
+  title: reply-queue
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/queue@1
+  props:
+    team: agents
+    card:
+      purpose: Replies from prospects
+      owner: agents
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    first_id: 300000
+    max_attempts: 3
+  layout:
+    col: 5
+    row: 2
+- id: conversation
+  title: conversation
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/worker@1
+  props:
+    team: agents
+    card:
+      purpose: 'Conversation agent: reads replies and records opt-outs'
+      owner: agents
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    source: reply-queue
+    target: crm-events
+    batch_per_min: 30
+  layout:
+    col: 4
+    row: 2
+- id: crm-events
+  title: crm-events
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/queue@1
+  props:
+    team: agents
+    card:
+      purpose: Pipeline updates from conversations
+      owner: agents
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    first_id: 400000
+  layout:
+    col: 3
+    row: 2
+- id: memory-store
+  title: memory-store
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/postgres@1
+  props:
+    team: platform
+    card:
+      purpose: Prospect, work and business memory
+      owner: platform
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 2
+    row: 2
+- id: checkpoint-store
+  title: checkpoint-store
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/postgres@1
+  props:
+    team: platform
+    card:
+      purpose: Resumable run state
+      owner: platform
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 2
+    row: 0
+- id: context-assembly
+  title: context-assembly
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/service@1
+  props:
+    team: agents
+    card:
+      purpose: Builds each agent context from its recipe
+      owner: agents
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 1
+    row: 2
+- id: agent-registry
+  title: agent-registry
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/knowledge_base@1
+  props:
+    team: agents
+    card:
+      purpose: 'Agent records: tools, context recipe, limits'
+      owner: agents
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 0
+    row: 2
+- id: model-provider
+  title: model-provider
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/external_api@1
+  props:
+    team: platform
+    card:
+      purpose: Language model API
+      owner: platform
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 0
+    row: 1
+- id: owner-console
+  title: owner-console
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/ui_app@1
+  props:
+    team: owner
+    card:
+      purpose: Owner rules, approvals queue and reports
+      owner: owner
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 4
+    row: 0
+- id: product-registry
+  title: product-registry
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/knowledge_base@1
+  props:
+    team: owner
+    card:
+      purpose: Products, prices and evidence links
+      owner: owner
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 0
+    row: 3
+- id: delivery-harness
+  title: delivery-harness
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/external_api@1
+  props:
+    team: delivery
+    card:
+      purpose: 'Week 2 harness: submit_order, order_status'
+      owner: delivery
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 5
+    row: 0
+- id: market-companies
+  title: market-companies
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/ui_app@1
+  props:
+    team: market
+    card:
+      purpose: Halden Parcels (40 staff, logistics), Brightdesk (12, support SaaS), Kuri Clinics (65,
+        booking); each with a backlog and budget
+      owner: market
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 6
+    row: 1
+- id: market-people
+  title: market-people
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/knowledge_base@1
+  props:
+    team: market
+    card:
+      purpose: Eight contacts with roles, needs, authority, reply style, private facts and referrals
+      owner: market
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 6
+    row: 2
+- id: trace-log
+  title: trace-log
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/audit_log@1
+  props:
+    team: platform
+    card:
+      purpose: 'Every step: trigger, context, model, cost, action'
+      owner: platform
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 2
+    row: 3
+- id: ops-dashboard
+  title: ops-dashboard
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/stats_board@1
+  props:
+    team: platform
+    card:
+      purpose: Sends, replies, cost and eval results
+      owner: platform
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    sources:
+    - send-outbox
+    - reply-queue
+    - mail-sandbox
+  layout:
+    col: 3
+    row: 3
+- id: kill-switch
+  title: kill-switch
+  fidelity: simulated
+  use:
+    type: builtin
+    ref: builtin/service@1
+  props:
+    team: owner
+    card:
+      purpose: Stops all actions; secrets and agent identities live beside it
+      owner: owner
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+  layout:
+    col: 4
+    row: 3
+connectors:
+- id: c-scheduler-lead-agent
+  from:
+    component: scheduler
+    port: out
+  to:
+    component: lead-agent
+    port: in
+  kind: query
+  protocol: sql
+- id: c-lead-agent-research-queue
+  from:
+    component: lead-agent
+    port: out
+  to:
+    component: research-queue
+    port: in
+  kind: stream
+  protocol: sqs
+- id: c-research-queue-drafter
+  from:
+    component: research-queue
+    port: out
+  to:
+    component: drafter
+    port: in
+  kind: stream
+  protocol: sqs
+- id: c-drafter-send-outbox
+  from:
+    component: drafter
+    port: out
+  to:
+    component: send-outbox
+    port: in
+  kind: query
+  protocol: sql
+- id: c-approval-gate-sender
+  from:
+    component: approval-gate
+    port: out
+  to:
+    component: sender
+    port: in
+  kind: query
+  protocol: sql
+- id: c-owner-console-approval-gate
+  from:
+    component: owner-console
+    port: out
+  to:
+    component: approval-gate
+    port: in
+  kind: query
+  protocol: sql
+- id: c-send-outbox-sender
+  from:
+    component: send-outbox
+    port: out
+  to:
+    component: sender
+    port: in
+  kind: query
+  protocol: sql
+- id: c-sender-mail-sandbox
+  from:
+    component: sender
+    port: out
+  to:
+    component: mail-sandbox
+    port: in
+  kind: query
+  protocol: rest
+- id: c-mail-sandbox-reply-queue
+  from:
+    component: mail-sandbox
+    port: out
+  to:
+    component: reply-queue
+    port: in
+  kind: stream
+  protocol: webhook
+- id: c-reply-queue-conversation
+  from:
+    component: reply-queue
+    port: out
+  to:
+    component: conversation
+    port: in
+  kind: stream
+  protocol: sqs
+- id: c-conversation-crm-events
+  from:
+    component: conversation
+    port: out
+  to:
+    component: crm-events
+    port: in
+  kind: stream
+  protocol: sqs
+- id: c-conversation-memory-store
+  from:
+    component: conversation
+    port: out
+  to:
+    component: memory-store
+    port: in
+  kind: query
+  protocol: sql
+- id: c-lead-agent-checkpoint-store
+  from:
+    component: lead-agent
+    port: out
+  to:
+    component: checkpoint-store
+    port: in
+  kind: query
+  protocol: sql
+- id: c-context-assembly-drafter
+  from:
+    component: context-assembly
+    port: out
+  to:
+    component: drafter
+    port: in
+  kind: query
+  protocol: rest
+- id: c-memory-store-context-assembly
+  from:
+    component: memory-store
+    port: out
+  to:
+    component: context-assembly
+    port: in
+  kind: query
+  protocol: sql
+- id: c-agent-registry-context-assembly
+  from:
+    component: agent-registry
+    port: out
+  to:
+    component: context-assembly
+    port: in
+  kind: query
+  protocol: mcp
+- id: c-product-registry-context-assembly
+  from:
+    component: product-registry
+    port: out
+  to:
+    component: context-assembly
+    port: in
+  kind: query
+  protocol: mcp
+- id: c-model-provider-drafter
+  from:
+    component: model-provider
+    port: out
+  to:
+    component: drafter
+    port: in
+  kind: query
+  protocol: rest
+- id: c-conversation-delivery-harness
+  from:
+    component: conversation
+    port: out
+  to:
+    component: delivery-harness
+    port: in
+  kind: query
+  protocol: mcp
+- id: c-mail-sandbox-market-companies
+  from:
+    component: mail-sandbox
+    port: out
+  to:
+    component: market-companies
+    port: in
+  kind: query
+  protocol: rest
+- id: c-market-people-mail-sandbox
+  from:
+    component: market-people
+    port: out
+  to:
+    component: mail-sandbox
+    port: in
+  kind: query
+  protocol: rest
+- id: c-lead-agent-trace-log
+  from:
+    component: lead-agent
+    port: out
+  to:
+    component: trace-log
+    port: in
+  kind: query
+  protocol: sql
+- id: c-sender-ops-dashboard
+  from:
+    component: sender
+    port: out
+  to:
+    component: ops-dashboard
+    port: in
+  kind: query
+  protocol: sql
+- id: c-kill-switch-sender
+  from:
+    component: kill-switch
+    port: out
+  to:
+    component: sender
+    port: in
+  kind: query
+  protocol: rest
+context: {}
+people: []
+description: A lead agent and specialists sell a delivery harness for one owner. Prospects are drafted
+  to, quotes wait for approval, replies come back, and signed pilots go to the harness. All mail stays
+  in a sandbox.

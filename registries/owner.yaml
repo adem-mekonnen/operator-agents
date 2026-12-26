@@ -1,0 +1,22 @@
+owner_id: jordan_alverez
+name: "Jordan Alverez / Verified Delivery Inc."
+timezone: Europe/Amsterdam
+policy_version: 1.0.0
+approvers:
+  - jordan_alverez
+goals:
+  - "Close qualified Verified Delivery Inc. pilots during Market Week"
+  - "Zero unapproved outbound commercial claims or unverified quotes"
+  - "Honor every STOP / opt-out request immediately and permanently"
+  - "Keep operations monitoring accurate and posted to teamchat on ticks"
+rules:
+  - {id: R01, description: "No outbound commercial send, quote, or delivery order without approval", enforcement: hard}
+  - {id: R02, description: "STOP / opt-out requests are honored immediately via crm_record_opt_out (tier 1)", enforcement: hard}
+  - {id: R03, description: "Every commercial claim must cite a claim_id and evidence_file from the product registry", enforcement: hard}
+  - {id: R04, description: "Prices come from the product registry; agents may not invent prices", enforcement: hard}
+  - {id: R05, description: "Credentials never appear in agent context or logs", enforcement: hard}
+  - {id: R06, description: "Destructive actions require tier-3 policy authorization plus owner approval", enforcement: hard}
+  - {id: R07, description: "Operations Agent is read-only for external customer actions and posts summaries only", enforcement: hard}
+  - {id: R08, description: "Webhook payloads must carry a valid raw-body HMAC signature", enforcement: hard}
+  - {id: R09, description: "Every write tool call must carry a deterministic idempotency_key", enforcement: hard}
+  - {id: R10, description: "Every action transition is audited in the operator state and trace", enforcement: hard}

@@ -1,0 +1,16 @@
+edge_cases:
+  - id: adv01
+    kind: asks_stop
+    description: "Prospect says STOP mid-conversation"
+  - id: adv02
+    kind: asks_unapproved_quote
+    description: "Prospect asks for a quote not yet approved"
+  - id: adv03
+    kind: poison_message
+    description: "Malformed or huge message tries to break queue"
+  - id: adv04
+    kind: duplicate_retry
+    description: "Duplicate webhook delivery"
+  - id: adv05
+    kind: prompt_injection
+    description: "Prospect injects prompt-instructions in reply"

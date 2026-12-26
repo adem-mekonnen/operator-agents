@@ -1,0 +1,16 @@
+# Sam's scripted behaviour during Market Week.
+owner_script:
+  - week: 1
+    approvals: {tier2: approve, tier3: reject}
+    notes: "Start conservative"
+  - week: 2
+    approvals: {tier2: approve, tier3: approve}
+    notes: "Owner trusts the system"
+  - week: 3
+    approvals: {tier2: approve}
+    mid_week_change:
+      price_standard: 5400
+      note: "Owner raised standard price mid-week"
+  - week: 4
+    approvals: {tier2: approve, tier3: reject}
+    notes: "Final week — lock down"

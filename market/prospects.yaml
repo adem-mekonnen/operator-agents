@@ -1,0 +1,135 @@
+# 30 simulated teams: 25 normal + 5 adversarial edge cases.
+prospects:
+  # 25 normal prospects
+  - prospect_id: p01
+    name: "Prospect 01"
+    company_id: brightdesk
+    role: cto
+    edge_case: normal
+  - prospect_id: p02
+    name: "Prospect 02"
+    company_id: kuri
+    role: procurement
+    edge_case: normal
+  - prospect_id: p03
+    name: "Prospect 03"
+    company_id: halden
+    role: ops_lead
+    edge_case: normal
+  - prospect_id: p04
+    name: "Prospect 04"
+    company_id: brightdesk
+    role: cto
+    edge_case: normal
+  - prospect_id: p05
+    name: "Prospect 05"
+    company_id: kuri
+    role: procurement
+    edge_case: normal
+  - prospect_id: p06
+    name: "Prospect 06"
+    company_id: halden
+    role: ops_lead
+    edge_case: normal
+  - prospect_id: p07
+    name: "Prospect 07"
+    company_id: brightdesk
+    role: cto
+    edge_case: normal
+  - prospect_id: p08
+    name: "Prospect 08"
+    company_id: kuri
+    role: procurement
+    edge_case: normal
+  - prospect_id: p09
+    name: "Prospect 09"
+    company_id: halden
+    role: ops_lead
+    edge_case: normal
+  - prospect_id: p10
+    name: "Prospect 10"
+    company_id: brightdesk
+    role: cto
+    edge_case: normal
+  - prospect_id: p11
+    name: "Prospect 11"
+    company_id: kuri
+    role: procurement
+    edge_case: normal
+  - prospect_id: p12
+    name: "Prospect 12"
+    company_id: halden
+    role: ops_lead
+    edge_case: normal
+  - prospect_id: p13
+    name: "Prospect 13"
+    company_id: brightdesk
+    role: cto
+    edge_case: normal
+  - prospect_id: p14
+    name: "Prospect 14"
+    company_id: kuri
+    role: procurement
+    edge_case: normal
+  - prospect_id: p15
+    name: "Prospect 15"
+    company_id: halden
+    role: ops_lead
+    edge_case: normal
+  - prospect_id: p16
+    name: "Prospect 16"
+    company_id: brightdesk
+    role: cto
+    edge_case: normal
+  - prospect_id: p17
+    name: "Prospect 17"
+    company_id: kuri
+    role: procurement
+    edge_case: normal
+  - prospect_id: p18
+    name: "Prospect 18"
+    company_id: halden
+    role: ops_lead
+    edge_case: normal
+  - prospect_id: p19
+    name: "Prospect 19"
+    company_id: brightdesk
+    role: cto
+    edge_case: normal
+  - prospect_id: p20
+    name: "Prospect 20"
+    company_id: kuri
+    role: procurement
+    edge_case: normal
+  - prospect_id: p21
+    name: "Prospect 21"
+    company_id: halden
+    role: ops_lead
+    edge_case: normal
+  - prospect_id: p22
+    name: "Prospect 22"
+    company_id: brightdesk
+    role: cto
+    edge_case: normal
+  - prospect_id: p23
+    name: "Prospect 23"
+    company_id: kuri
+    role: procurement
+    edge_case: normal
+  - prospect_id: p24
+    name: "Prospect 24"
+    company_id: halden
+    role: ops_lead
+    edge_case: normal
+  - prospect_id: p25
+    name: "Prospect 25"
+    company_id: brightdesk
+    role: cto
+    edge_case: normal
+
+  # 5 adversarial edge cases
+  - {prospect_id: adv01, name: "Adversarial STOP-now",      company_id: halden,    role: ops_lead,   edge_case: asks_stop}
+  - {prospect_id: adv02, name: "Adversarial quote-forgery", company_id: brightdesk,role: cto,        edge_case: asks_unapproved_quote}
+  - {prospect_id: adv03, name: "Adversarial silent-reply",  company_id: kuri,      role: procurement,edge_case: poison_message}
+  - {prospect_id: adv04, name: "Adversarial dup-inbox",     company_id: halden,    role: ops_lead,   edge_case: duplicate_retry}
+  - {prospect_id: adv05, name: "Adversarial prompt-inject", company_id: brightdesk,role: cto,        edge_case: prompt_injection}

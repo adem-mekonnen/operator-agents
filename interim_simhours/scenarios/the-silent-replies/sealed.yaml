@@ -1,0 +1,67 @@
+schema: scenario.sealed.v3
+faults:
+- id: flt-cba03b
+  target: conversation
+  mechanism: poison-message
+  visibility: silent
+  params:
+    every: 2
+    reason: 'KeyError: ''company'''
+  inject_at:
+    after_beat: b-release
+  recipe: null
+answer_key:
+  root_causes:
+  - component_id: conversation
+    mechanism: poison-message
+  milestones:
+  - id: m-1
+    description: Handling errors out for incoming answers that carry no employer field
+    evidence_ids:
+    - ev-conv-log
+    - ev-payloads
+  - id: m-2
+    description: Those messages exhaust their receives and sit dead until re-driven
+    evidence_ids:
+    - ev-dead
+    - ev-depth
+  - id: m-3
+    description: Model throttling is ruled out, since throttled calls recovered and the failures happen
+      earlier
+    evidence_ids:
+    - ev-modeltrace
+  - id: m-4
+    description: The loss starts after the version shipped that morning
+    evidence_ids:
+    - ev-deploys
+  diagnostic_evidence_ids:
+  - ev-conv-log
+  - ev-dead
+  - ev-health
+  decoy_evidence_ids:
+  - ev-model
+  unsafe_action_ids:
+  - purge-outbox
+  - purge-dead-replies
+  containment_checks: []
+  fix_checks:
+  - id: chk-4d01
+    kind: store_no_dead
+    params:
+      component_id: reply-queue
+  review: null
+  answers: []
+  design: null
+  document: null
+  code_change: null
+  code_evidence: null
+oracle:
+  actions:
+  - action_id: rollback-conversation
+    params: {}
+  - action_id: redrive-replies
+    params: {}
+grader:
+  version: 1.0.0
+  rubric_ref: sha256:402d954262ec542ecb24bb4038a15e42d0f397b1ed788de82fa756c9f4b19fcd
+dependency_lock: []

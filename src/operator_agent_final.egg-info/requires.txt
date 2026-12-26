@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+pydantic>=2
+langgraph
+langchain-mcp-adapters
+mcp[cli]
+httpx
+psycopg[binary]
+aiosqlite
+pyyaml
+jsonschema

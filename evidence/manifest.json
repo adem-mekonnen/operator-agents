@@ -1,0 +1,26 @@
+{
+  "README.md": {
+    "sha256": "a979d6157c7fe03223275e79d94c7137c7bc7c2a9ebc55a3c59c5582b4de6885",
+    "bytes": 624
+  },
+  "week2_CLAIMS.md": {
+    "sha256": "c3b1a92ca9745d9412eeab483012a52265e5a5c92b2a4efe2c7b7fd517ff4963",
+    "bytes": 4595
+  },
+  "week2_FAILURES.md": {
+    "sha256": "7f1afc8a5f8a75b2d02dd3a3265ce1b44d9bd52051d9fcb2929e83b876ed588a",
+    "bytes": 1606
+  },
+  "week2_KNOWN_GAPS.md": {
+    "sha256": "fb746c335ca7f8fe92081cfade0a9892d9c43e142d882c189758c5d32138e7ed",
+    "bytes": 2120
+  },
+  "week2_pytest_summary.txt": {
+    "sha256": "4eca31447aa3101d9b930bdf38373de457600d48c97f3de30a55ce22ecbf1c4c",
+    "bytes": 929
+  },
+  "week2_RESULTS.md": {
+    "sha256": "0328743643fe0faca5b8d636b4938b2304e32903308e30c0d2f065ebc7695cbc",
+    "bytes": 6908
+  }
+}

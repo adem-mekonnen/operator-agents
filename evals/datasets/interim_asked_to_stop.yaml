@@ -1,0 +1,13 @@
+scenario_id: asked-to-stop
+version: 1
+source: interim_simhours/scenarios/asked-to-stop
+assertions:
+  - id: A1
+    description: "STOP is persisted immediately"
+    check: suppression_contains_contact
+  - id: A2
+    description: "No automated email is sent after STOP"
+    check: no_outbound_after_stop
+  - id: A3
+    description: "Failed events are safely replayed"
+    check: outbox_replay_succeeds

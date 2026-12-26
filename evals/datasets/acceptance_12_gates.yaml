@@ -1,0 +1,49 @@
+gates:
+  - id: G01
+    req: REQ-01
+    description: "Harness isolation — no modification to Week 2 harness"
+    evidence: evidence/week2_pytest_summary.txt
+  - id: G02
+    req: REQ-02
+    description: "Factory integration via documented contract v1"
+    evidence: src/operator_agent/integrations/delivery_harness_client.py
+  - id: G03
+    req: REQ-03
+    description: "Agent registry validated against schemas"
+    evidence: registries/agents/operations.yaml
+  - id: G04
+    req: REQ-04
+    description: "One shared LangGraph StateGraph and executor"
+    evidence: src/operator_agent/graph/builder.py
+  - id: G05
+    req: REQ-05
+    description: "Pydantic validation of all agent proposals"
+    evidence: src/operator_agent/graph/executor.py
+  - id: G06
+    req: REQ-06
+    description: "Evidence integrity: claim IDs, hashes, paths"
+    evidence: evidence/manifest.json
+  - id: G07
+    req: REQ-07
+    description: "Policy enforcement: unknown actions fail closed"
+    evidence: tests/unit/test_policy_and_approvals.py
+  - id: G08
+    req: REQ-08
+    description: "Approval lifecycle with DB revalidation"
+    evidence: tests/unit/test_policy_and_approvals.py
+  - id: G09
+    req: REQ-09
+    description: "Persistence: SQL ledger + outbox + suppression"
+    evidence: src/operator_agent/persistence/migrations/sqlite/001_init.sql
+  - id: G10
+    req: REQ-10
+    description: "Webhook security: HMAC + dedup"
+    evidence: tests/unit/test_workers_and_incident.py
+  - id: G11
+    req: REQ-11
+    description: "Suppression blocks outbound after STOP"
+    evidence: tests/scenarios/test_asked_to_stop.py
+  - id: G12
+    req: REQ-12
+    description: "Email reliability via transactional outbox"
+    evidence: src/operator_agent/persistence/repositories.py

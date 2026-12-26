@@ -1,0 +1,20 @@
+# Three company archetypes for the Market Week simulation.
+companies:
+  - company_id: halden
+    name: "Halden Logistics"
+    size: mid
+    vertical: logistics
+    pain_points: [manual_handoffs, slow_quotes]
+    decision_speed: medium
+  - company_id: brightdesk
+    name: "Brightdesk SaaS"
+    size: small
+    vertical: saas
+    pain_points: [customer_onboarding, spec_triage]
+    decision_speed: fast
+  - company_id: kuri
+    name: "Kuri Robotics"
+    size: large
+    vertical: manufacturing
+    pain_points: [compliance, procurement_cycle]
+    decision_speed: slow

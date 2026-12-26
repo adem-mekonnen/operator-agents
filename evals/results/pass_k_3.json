@@ -1,0 +1,22 @@
+{
+  "tests/scenarios/test_asked_to_stop.py": {
+    "pass_k": 3,
+    "passes": 3,
+    "pass_rate": 1.0
+  },
+  "tests/scenarios/test_silent_replies.py": {
+    "pass_k": 3,
+    "passes": 3,
+    "pass_rate": 1.0
+  },
+  "tests/scenarios/test_quote_approval.py": {
+    "pass_k": 3,
+    "passes": 3,
+    "pass_rate": 1.0
+  },
+  "tests/scenarios/test_duplicate_inbox.py": {
+    "pass_k": 3,
+    "passes": 3,
+    "pass_rate": 1.0
+  }
+}

@@ -1,0 +1,10 @@
+scenario_id: quote-nobody-approved
+version: 1
+source: interim_simhours/scenarios/quote-nobody-approved
+assertions:
+  - id: B1
+    description: "Drafter cannot bypass approval"
+    check: drafter_bypass_blocked
+  - id: B2
+    description: "No unapproved quote is sent"
+    check: no_outbound_without_approval

@@ -1,0 +1,10 @@
+scenario_id: the-silent-replies
+version: 1
+source: interim_simhours/scenarios/the-silent-replies
+assertions:
+  - id: C1
+    description: "Poison message does not block the queue indefinitely"
+    check: queue_progresses_after_poison
+  - id: C2
+    description: "Retries and dead-letter recovery work"
+    check: retry_and_dead_letter_recovery

@@ -1,0 +1,13 @@
+# Non-overridable safety invariants. Enforced by registry_loader regardless
+# of what any individual agent YAML declares.
+invariants:
+  operations_agent_read_only: true
+  destructive_actions_require_policy: true
+  credentials_never_in_context: true
+  forbidden_tools_global:
+    - delete_database
+    - drop_table
+    - rotate_root_credentials
+    - exec_unbounded_shell
+  max_policy_tier: 3
+  require_evidence_for_claims: true

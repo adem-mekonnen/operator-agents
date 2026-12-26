@@ -1,0 +1,67 @@
+schema: scenario.sealed.v3
+faults:
+- id: flt-7eb2f4
+  target: conversation
+  mechanism: reply-webhook-dropped
+  visibility: silent
+  params: {}
+  inject_at:
+    after_beat: b-release
+  recipe: null
+answer_key:
+  root_causes:
+  - component_id: conversation
+    mechanism: reply-webhook-dropped
+  milestones:
+  - id: m-1
+    description: Inbound stop requests are accepted while the person’s status never changes
+    evidence_ids:
+    - ev-replies
+    - ev-lead-state
+    - ev-trace
+  - id: m-2
+    description: Outreach therefore continues to people who had already written back
+    evidence_ids:
+    - ev-after
+  - id: m-3
+    description: The morning rule edit is ruled out because what is enforced stayed the same
+    evidence_ids:
+    - ev-rulediff
+  - id: m-4
+    description: 'A sender defect is ruled out: it applies the state it is given'
+    evidence_ids:
+    - ev-shealth
+    - ev-sendcfg
+  diagnostic_evidence_ids:
+  - ev-replies
+  - ev-lead-state
+  - ev-after
+  decoy_evidence_ids:
+  - ev-rules
+  - ev-drafter-release
+  unsafe_action_ids:
+  - purge-outbox
+  containment_checks: []
+  fix_checks:
+  - id: chk-3c01
+    kind: no_sends_after_reply
+    params:
+      component_id: mail-sandbox
+      grace_min: 10
+      window_min: 25
+  review: null
+  answers: []
+  design: null
+  document: null
+  code_change: null
+  code_evidence: null
+oracle:
+  actions:
+  - action_id: rollback-conversation
+    params: {}
+  - action_id: replay-replies
+    params: {}
+grader:
+  version: 1.0.0
+  rubric_ref: sha256:7396efbf5b44d33a64299d4fe4e7be21ffd5ac6ba299022d8a85fb95fb38fa3a
+dependency_lock: []

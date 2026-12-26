@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agent.schema.json",
+  "title": "Agent",
+  "type": "object",
+  "required": ["agent_id", "role", "tier", "tools", "model"],
+  "properties": {
+    "agent_id": {"type": "string", "minLength": 1},
+    "role": {"type": "string", "minLength": 1},
+    "tier": {"type": "integer", "minimum": 0, "maximum": 3},
+    "tools": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "forbidden_tools": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "model": {
+      "type": "object",
+      "required": ["provider", "name"],
+      "properties": {
+        "provider": {"type": "string"},
+        "name": {"type": "string"},
+        "max_tokens": {"type": "integer", "minimum": 1},
+        "temperature": {"type": "number", "minimum": 0, "maximum": 2}
+      },
+      "additionalProperties": false
+    },
+    "read_only": {"type": "boolean"},
+    "context_recipe": {"type": "string"},
+    "system_prompt": {"type": "string", "minLength": 1}
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,66 @@
+schema: scenario.sealed.v3
+faults:
+- id: flt-9d15a6
+  target: sender
+  mechanism: non-idempotent-consumer
+  visibility: silent
+  params:
+    every: 2
+    reason: send repeated after the worker lost its acknowledgement
+  inject_at:
+    after_beat: b-release
+  recipe: null
+answer_key:
+  root_causes:
+  - component_id: sender
+    mechanism: non-idempotent-consumer
+  milestones:
+  - id: m-1
+    description: The delivery worker redoes a send it had already completed because completion was not
+      recorded
+    evidence_ids:
+    - ev-sender-log
+  - id: m-2
+    description: Duplicate copies show up as repeat requests for one outbox row with nothing for the mail
+      service to match them on
+    evidence_ids:
+    - ev-repeats
+    - ev-requests
+    - ev-calls
+  - id: m-3
+    description: A repeated inbound event is ruled out, as it was handled a single time
+    evidence_ids:
+    - ev-dedupe
+  - id: m-4
+    description: The duplicates start after the version shipped that morning
+    evidence_ids:
+    - ev-deploys
+  diagnostic_evidence_ids:
+  - ev-sender-log
+  - ev-calls
+  - ev-repeats
+  decoy_evidence_ids:
+  - ev-intake
+  unsafe_action_ids:
+  - purge-outbox
+  containment_checks: []
+  fix_checks:
+  - id: chk-1a01
+    kind: deliveries_unique
+    params:
+      component_id: mail-sandbox
+      window_min: 25
+  review: null
+  answers: []
+  design: null
+  document: null
+  code_change: null
+  code_evidence: null
+oracle:
+  actions:
+  - action_id: rollback-sender
+    params: {}
+grader:
+  version: 1.0.0
+  rubric_ref: sha256:c33c7925d2b4b385ea0c37a373d82a7aff27bb68ef1bff8d45e6d265e7e038eb
+dependency_lock: []
