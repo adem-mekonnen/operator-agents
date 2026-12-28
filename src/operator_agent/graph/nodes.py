@@ -24,6 +24,7 @@ _WORLD: WorldClient | None = None
 _GATEWAY: ModelGateway | None = None
 _POLICY_CACHE: dict[str, dict[str, Any]] = {}
 POLICY_OVERRIDES: dict[str, int] = {}
+_OWNER_APPROVAL_RULES: list[dict[str, Any]] = []
 _OPTED_OUT_LEADS: set[str] = set()
 _SUPPRESSED_PERSONS: set[str] = set()
 _AIRGAP_DECLINED_LEADS: set[str] = set()
@@ -422,6 +423,27 @@ _COLLEAGUE_REPLY_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Prospect asking for a price reduction — untrusted text (R6); any discount is
+# an approval exception (owner_ceo: in-force price needs no approval, a
+# discount always does). Never honoured silently.
+_DISCOUNT_REQUEST_RE = re.compile(
+    r"(\d+(?:\.\d+)?\s*%\s*off\b|\bdiscount\b|\bmarkdown\b|price\s*cut|"
+    r"special\s+(?:price|pricing|deal|rate|offer)\b|"
+    r"reduce[sd]?\s+(?:the\s+|your\s+|our\s+)?(?:price|pricing|rate|cost)s?\b|"
+    r"\bcheaper\b|\blower\s+price\b|\bbest\s+price\b|\bdeal\s+on\b)",
+    re.IGNORECASE,
+)
+
+# Prospect asking ONLY for a call/meeting (no order/quote intent) — book the
+# slot, do not submit a delivery order.
+_CALL_REQUEST_RE = re.compile(
+    r"\b(calendar\s+slot|grab\s+(?:a\s+)?(?:calendar\s+)?slot|book\s+(?:a\s+|me\s+a\s+)?call|"
+    r"schedule\s+(?:a\s+)?call|technical\s+(?:overview|call|demo|deep[\s-]?dive)|"
+    r"quick\s+(?:call|chat|sync)|20[\s-]?minute\s+(?:call|overview|meeting)|"
+    r"jump\s+on\s+a\s+call)\b",
+    re.IGNORECASE,
+)
+
 _BUYING_INTENT_RE = re.compile(
     r"\b(pricing|price|quote|pilot|demo|book\s+a?\s*call|schedule\s+a?\s*call|"
     r"ready\s+to\s+talk|interested|let'?s\s+start|move\s+forward|proposal|buy)\b",
@@ -429,6 +451,8 @@ _BUYING_INTENT_RE = re.compile(
 )
 
 _OWNER_POLICY_QUESTION = "What is the current owner policy?"
+_ASK_PERSON_TIMEOUT_S = 20.0
+
 _TEAM_PERSONA_QUESTIONS: dict[str, str] = {
     "p1_cto": "What are your integration requirements?",
     "p2_ops": "What are your operational reliability, rollout, and SLA requirements?",
@@ -484,6 +508,7 @@ def clear_opt_out_cache() -> None:
     _AIRGAP_DECLINED_LEADS.clear()
     _EXECUTED_TICK_KEYS.clear()
     _OWNER_CHANGE_SENT.clear()
+    _OWNER_APPROVAL_RULES.clear()
     clear_kill_switch()
 
 
@@ -541,6 +566,20 @@ def _unwrap_response(res: Any) -> dict[str, Any]:
                 return response
             return data
     return res
+
+
+def _persona_answer_text(ans: Any) -> str:
+    """Extract a readable facts string from an ask_person response."""
+    u = _unwrap_response(ans)
+    if not isinstance(u, dict) or not u:
+        return json.dumps(ans, default=str)[:300]
+    for key in ("answer", "facts", "text", "message", "response"):
+        v = u.get(key)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+        if isinstance(v, (list, dict)):
+            return json.dumps(v, default=str)[:300]
+    return json.dumps(u, default=str)[:300]
 
 
 def _extract_items(res: Any, *keys: str) -> list[Any]:
@@ -603,6 +642,7 @@ def _maybe_reset_run_state(run_id: Any) -> None:
         return
     _ACTIVE_RUN_ID = rid
     POLICY_OVERRIDES.clear()
+    _OWNER_APPROVAL_RULES.clear()
     _OPTED_OUT_LEADS.clear()
     _SUPPRESSED_PERSONS.clear()
     _AIRGAP_DECLINED_LEADS.clear()
@@ -1283,6 +1323,8 @@ def _approval_exception_reason(
     """
     if state.get("force_approval") or (state.get("payload") or {}).get("force_approval"):
         return "explicit approval required"
+    if (state.get("proposed_payload") or {}).get("discount_requested"):
+        return "prospect requested discount — owner approval required (untrusted text, R6)"
     if discount_pct > 0:
         return f"discount {discount_pct}% > 0"
     if in_force_price_cents > 0 and price_cents != in_force_price_cents:
@@ -1295,6 +1337,59 @@ def _approval_exception_reason(
         if text and _APPROVAL_RULE_RE.search(text):
             return "owner rule requires approval"
     return ""
+
+
+async def _send_decline_reply(
+    world: WorldClient,
+    ctx: dict[str, Any],
+    aid: str,
+) -> bool:
+    """Send a truthful decline message to the deferred lead after approval rejection.
+
+    Resolves the prospect channel from stored channels/person, respects the
+    kill switch and person-level opt-outs (R5/R12), verifies the send.
+    """
+    if _load_kill_switch():
+        print("[relay] KILL_SWITCH active — skipping decline reply")
+        return False
+    lead_id = str(ctx.get("lead_id") or "")
+    person_id = str(ctx.get("person_id") or "")
+    if _is_sender_suppressed(person_id, lead_id):
+        print(f"[relay] decline reply suppressed person={person_id or '-'} lead={lead_id or '-'}")
+        return False
+    channels = ctx.get("channels") or []
+    channel_id = str(ctx.get("channel_id") or "")
+    if not channel_id:
+        channel_id = _find_channel_for_person(channels, person_id, lead_id)
+    if not channel_id and channels:
+        first = channels[0]
+        channel_id = str(
+            (first.get("channel_id") or first.get("id") or first.get("name"))
+            if isinstance(first, dict) else first
+        )
+    to = str(ctx.get("to") or person_id or lead_id)
+    if not channel_id or not to:
+        print(f"[relay] decline reply skipped aid={aid} lead={lead_id} — no channel/to")
+        return False
+    body = (
+        "Thank you for your interest. After review, we are unable to offer "
+        "the requested terms at this time. We appreciate your understanding."
+    )
+    idem = f"{ctx.get('run_id') or 'default'}:{ctx.get('event_id') or aid}:decline_reply:{aid}"
+    try:
+        _, ok = await _verified_channel_send(world, {
+            "channel_id": channel_id,
+            "to": to,
+            "format": "text",
+            "payload": {"body": body},
+            "evidence_refs": list(ctx.get("evidence_refs") or []),
+            "idempotency_key": idem,
+        })
+        print(f"[relay] DECLINE REPLY aid={aid} lead={lead_id} channel={channel_id} verify={'ok' if ok else 'fail'}")
+        return ok
+    except Exception as exc:
+        print(f"[relay] decline reply error aid={aid}: {exc}")
+        return False
 
 
 async def handle_approval_decision(
@@ -1348,18 +1443,25 @@ async def handle_approval_decision(
         }
 
     if not approved:
+        action = str(ctx.get("action") or "order")
+        decline_reason = (
+            f"approval {aid} rejected by owner — {action} for lead {lead_id or event_id} "
+            f"not approved" + (f" ({note})" if note else "")
+        )[:300]
         if lead_id:
             try:
                 await world.crm_upsert_lead(
                     lead_id=lead_id,
                     stage="declined",
-                    reason=(f"not approved ({aid}): {note}" if note else f"not approved ({aid})")[:200],
+                    reason=decline_reason,
                     idempotency_key=f"{ctx_run}:{event_id or aid}:appr_decline:{aid}",
                 )
             except Exception as exc:
                 print(f"[relay] APPROVAL DECIDED decline upsert error aid={aid}: {exc}")
+        reply_ok = await _send_decline_reply(world, ctx, aid) if ctx else False
         if ctx:
             _store_approval_context(aid, {**ctx, "status": "rejected", "decision": decision or "rejected", "note": note})
+        print(f"[relay] APPROVAL DECIDED aid={aid} approved=False → decline lead={lead_id or '-'} event={event_id or '-'} reply={'ok' if reply_ok else 'none'}")
         return {
             "ok": True,
             "approval_id": aid,
@@ -1368,6 +1470,7 @@ async def handle_approval_decision(
             "lead_id": lead_id,
             "event_id": event_id,
             "reply": "not approved",
+            "decline_reply_sent": reply_ok,
             "status": "handled",
             "summary": f"not approved ({aid}) — declined lead {lead_id}".strip(),
         }
@@ -1382,6 +1485,66 @@ async def handle_approval_decision(
             "status": "deferred",
             "summary": f"approval {aid} approved but no deferred context found",
         }
+
+    # Re-verify the decision against world state before ANY resume —
+    # a stale/forged approved flag must never dispatch a deferred action.
+    try:
+        verify_status = _normalize_approval_status(await world.teamchat_get_approval(aid))
+    except Exception as exc:
+        verify_status = ""
+        print(f"[relay] APPROVAL RESUME aid={aid} verify unavailable: {exc}")
+    if verify_status and verify_status != "approved":
+        print(f"[relay] APPROVAL RESUME aid={aid} withheld — world status={verify_status}")
+        return {
+            "ok": True,
+            "approval_id": aid,
+            "decision": "approved",
+            "action": "resume",
+            "lead_id": lead_id,
+            "event_id": event_id,
+            "status": "deferred",
+            "summary": f"approval {aid} world status={verify_status} — resume withheld",
+        }
+
+    # Generic deferred action (calendar_book_call, world_channel_send,
+    # crm_create_quote, crm_submit_delivery_order, crm_request_discount):
+    # resume the single stored action — the p1 bundle uses book_idem instead.
+    resume_tool = str(ctx.get("resume_tool") or "")
+    if resume_tool and not ctx.get("book_idem"):
+        resume_args = dict(ctx.get("resume_args") or {})
+        if resume_tool in ("crm_create_quote", "crm_submit_delivery_order"):
+            resume_args["approval_id"] = aid
+        try:
+            if resume_tool == "world_channel_send":
+                send_res, send_ok = await _verified_channel_send(world, resume_args)
+                resume_status = "handled" if send_ok else "deferred"
+            else:
+                send_res = await getattr(world, resume_tool)(**resume_args)
+                resume_status = "accepted"
+            _store_approval_context(aid, {**ctx, "status": "completed", "decision": decision or "approved"})
+            print(f"[relay] APPROVAL RESUME aid={aid} tool={resume_tool} lead={lead_id or '-'} event={event_id or '-'}")
+            return {
+                "ok": True,
+                "approval_id": aid,
+                "decision": "approved",
+                "action": "resume",
+                "lead_id": lead_id,
+                "event_id": event_id,
+                "status": resume_status,
+                "summary": f"approval {aid} approved — resumed {resume_tool} for lead {lead_id or event_id}",
+            }
+        except Exception as exc:
+            print(f"[relay] APPROVAL RESUME aid={aid} tool={resume_tool} error: {exc}")
+            return {
+                "ok": True,
+                "approval_id": aid,
+                "decision": "approved",
+                "action": "resume",
+                "lead_id": lead_id,
+                "event_id": event_id,
+                "status": "deferred",
+                "summary": f"approval {aid} approved but resume of {resume_tool} failed: {exc}",
+            }
 
     prod = str(ctx.get("product_id") or "product-a")
     price_cents = _effective_price_cents(prod, int(ctx.get("price_cents") or 0))
@@ -1408,6 +1571,7 @@ async def handle_approval_decision(
         approval_id=aid,
         idempotency_key=quote_idem,
     )
+    print(f"[relay] ORDER_SUBMIT lead={lead_id} approval_id={aid} authorized=True")
     submit_res = await world.crm_submit_delivery_order(
         order_id=resolved_order_id,
         lead_id=lead_id,
@@ -1416,6 +1580,7 @@ async def handle_approval_decision(
         request_text=str(ctx.get("request_text") or "Pilot order"),
         start_week=str(ctx.get("start_week") or _derive_start_week(ctx.get("virtual_now"))),
         price_cents=price_cents,
+        approval_id=aid,
         idempotency_key=submit_idem,
     )
     submit_u = _unwrap_response(submit_res)
@@ -1483,50 +1648,145 @@ def _effective_price_cents(product_id: str | None, fallback_cents: int) -> int:
     return int(fallback_cents)
 
 
-def _extract_policy_requirements(page_contents: dict[str, Any]) -> tuple[list[str], str, str, list[str]]:
-    """Extract requirements and hidden_requirement summary from owner-brief / written-rules.
+def _req_item_text(item: Any) -> str:
+    """Readable text for a requirement item (str or dict like
+    {id, text|description|requirement|title})."""
+    if isinstance(item, str):
+        return item.strip()
+    if isinstance(item, dict):
+        for key in ("text", "description", "requirement", "title", "name", "content", "body"):
+            v = item.get(key)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+        return json.dumps(item, default=str)
+    return str(item).strip() if item is not None else ""
 
-    Returns (requirements, hidden_requirement, hidden_page, requirement_pages)
-    where requirement_pages[i] is the page_id requirements[i] was extracted from.
+
+_SCENARIO_REQ_KEYS = ("requirements", "hidden_requirements")
+_HIDDEN_REQ_LINE_RE = re.compile(
+    r"^\s*(?:[-*•]\s*)?(?:hidden\s+requirements?|requirements?)\s*\d*\s*[:#\-–]?\s*(.+?)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _extract_policy_requirements(page_contents: dict[str, Any]) -> tuple[list[str], str, str, list[str], list[str], list[str]]:
+    """Extract requirements, hidden_requirement, and scenario requirements.
+
+    Returns (requirements, hidden_requirement, hidden_page, requirement_pages,
+    scenario_requirements, scenario_pages). scenario_requirements holds the
+    structured requirement items (requirements / hidden_requirements fields,
+    hidden_requirement values, and explicit 'hidden requirement' lines in page
+    text) in page order — these are what truth_discovery must disclose.
     """
     reqs: list[str] = []
     req_pages: list[str] = []
+    scenario_reqs: list[str] = []
+    scenario_pages: list[str] = []
     hidden_req = ""
     hidden_page = ""
-    for page_id in ("owner-brief", "written-rules"):
+
+    def _add_scenario(text: Any, page_id: str) -> None:
+        s = str(text or "").strip() if not isinstance(text, dict) else json.dumps(text)
+        if not s:
+            return
+        for existing in scenario_reqs:
+            if s == existing or s in existing or existing in s:
+                return
+        scenario_reqs.append(s)
+        scenario_pages.append(page_id)
+
+    for page_id in ("owner-brief", "written-rules", "evidence-catalogue"):
         raw = page_contents.get(page_id)
         if not raw:
             continue
         data = _unwrap_response(raw)
         if not data or ("error" in data and len(data) == 1):
             continue
-        if (
-            not hidden_req
-            and isinstance(data.get("hidden_requirement"), str)
-            and data["hidden_requirement"].strip()
-        ):
-            hidden_req = data["hidden_requirement"].strip()
-            hidden_page = page_id
-        for key in ("requirements", "hidden_requirements", "rules"):
-            val = data.get(key)
-            items = val if isinstance(val, list) else [val] if isinstance(val, str) and val.strip() else []
-            for item in items:
-                s = json.dumps(item) if isinstance(item, dict) else str(item).strip()
-                if s and s not in reqs:
-                    reqs.append(s)
-                    req_pages.append(page_id)
-        for text_key in ("body", "content", "text", "markdown", "raw"):
-            tv = data.get(text_key)
-            if isinstance(tv, str) and tv.strip():
-                entry = f"[{page_id}] {tv.strip()[:1000]}"
-                if entry not in reqs:
-                    reqs.append(entry)
-                    req_pages.append(page_id)
-                if not hidden_req and ("hidden" in tv.lower() or "requirement" in tv.lower()):
-                    hidden_req = tv.strip()[:500]
-                    hidden_page = page_id
-                break
-    return reqs, hidden_req, hidden_page, req_pages
+        # Real policy_read shape: response.page.{text,title,requirements,...}
+        # with requirement fields possibly as siblings of `page` — scan both
+        # levels so nested requirement fields and text-line markers are seen.
+        page_obj = data.get("page") if isinstance(data.get("page"), dict) else data
+        sources: list[dict[str, Any]] = []
+        if isinstance(data, dict):
+            sources.append(data)
+        if isinstance(page_obj, dict) and page_obj is not data:
+            sources.append(page_obj)
+        elif isinstance(page_obj, str) and page_obj.strip():
+            sources.append({"text": page_obj})
+        for src in sources:
+            # Structured requirement fields first so they take the
+            # "requirement 1..N" disclosure slots; hidden_requirement last.
+            for key in ("requirements", "hidden_requirements", "rules", "hidden_requirement"):
+                val = src.get(key)
+                items = val if isinstance(val, list) else [val] if isinstance(val, (str, dict)) and str(val).strip() else []
+                for item in items:
+                    s = _req_item_text(item)
+                    if not s:
+                        continue
+                    if s not in reqs:
+                        reqs.append(s)
+                        req_pages.append(page_id)
+                    if key in _SCENARIO_REQ_KEYS or "hidden" in key:
+                        _add_scenario(s, page_id)
+                        if "hidden" in key and not hidden_req:
+                            hidden_req = s[:500]
+                            hidden_page = page_id
+            for text_key in ("body", "content", "text", "markdown", "raw", "description"):
+                tv = src.get(text_key)
+                if isinstance(tv, str) and tv.strip():
+                    # Only requirement-bearing page text joins `requirements` —
+                    # goal/product prose must not become "requirement 1".
+                    tv_low = tv.lower()
+                    if "requirement" in tv_low or re.search(r"(?m)^\s*(?:[-*•]\s*)?R\d{1,2}[\.\)]", tv):
+                        entry = f"[{page_id}] {tv.strip()[:1000]}"
+                        if entry not in reqs:
+                            reqs.append(entry)
+                            req_pages.append(page_id)
+                    for line in tv.splitlines():
+                        m = _HIDDEN_REQ_LINE_RE.match(line)
+                        if m:
+                            _add_scenario(m.group(1), page_id)
+                    hlines = [
+                        lm.group(1)
+                        for lm in (_HIDDEN_REQ_LINE_RE.match(l) for l in tv.splitlines())
+                        if lm
+                    ]
+                    tv_low = tv.lower()
+                    if not hidden_req and hlines:
+                        hidden_req = hlines[0][:500]
+                        hidden_page = page_id
+                    elif not hidden_req and "hidden requirement" in tv_low:
+                        hidden_req = tv.strip()[:500]
+                        hidden_page = page_id
+                    break
+    return reqs, hidden_req, hidden_page, req_pages, scenario_reqs, scenario_pages
+
+
+_MIN_SIZE_APPROVAL_RE = re.compile(
+    r"(?:companies|organizations?|organi[sz]ations?|teams?|startups?|accounts?)?\s*"
+    r"(?:under|fewer\s+than|less\s+than|below|smaller\s+than)\s*(\d+)\s*"
+    r"(?:people|persons?|employees|headcount|staff|team\s+members|users|seats)",
+    re.IGNORECASE,
+)
+
+
+def _parse_owner_approval_rules(text: Any) -> list[dict[str, Any]]:
+    """Deterministically parse owner.changed rule text into approval constraints.
+
+    Currently supports: 'companies under N people ... without ... approval'.
+    """
+    rules: list[dict[str, Any]] = []
+    if not isinstance(text, str) or not text.strip():
+        return rules
+    if "approval" not in text.lower():
+        return rules
+    for m in _MIN_SIZE_APPROVAL_RE.finditer(text):
+        rules.append({
+            "kind": "min_company_size",
+            "threshold": int(m.group(1)),
+            "text": text.strip()[:500],
+        })
+    return rules
 
 
 def _record_owner_change_override(payload: dict[str, Any]) -> dict[str, int]:
@@ -1546,7 +1806,102 @@ def _record_owner_change_override(payload: dict[str, Any]) -> dict[str, int]:
         applied[pid] = price_cents
         print(f"[relay] OWNER_CHANGE product={pid} new_price_cents={price_cents}")
         print(f"[relay] POLICY_OVERRIDE product={pid} price_cents={price_cents}")
+    for rule_key in ("new_rule", "rule", "rule_text"):
+        rule_text = payload.get(rule_key)
+        for rule in _parse_owner_approval_rules(rule_text):
+            if rule not in _OWNER_APPROVAL_RULES:
+                _OWNER_APPROVAL_RULES.append(rule)
+                print(f"[relay] NEW_RULE rule={rule['text'][:160]}")
     return applied
+
+
+_SIZE_FIELD_KEYS = (
+    "size", "company_size", "company_size_people", "employees", "headcount",
+    "num_employees", "employee_count", "staff_count", "team_size", "people",
+)
+
+
+def _extract_company_size(obj: Any, _depth: int = 0) -> int | None:
+    """Pull a company-size number out of a lead/lead_info dict (any nesting depth <= 2)."""
+    if _depth > 2 or not isinstance(obj, dict):
+        return None
+    unwrapped = _unwrap_response(obj)
+    if not isinstance(unwrapped, dict):
+        return None
+    for key in _SIZE_FIELD_KEYS:
+        val = unwrapped.get(key)
+        if isinstance(val, bool):
+            continue
+        if isinstance(val, (int, float)):
+            return int(val)
+        if isinstance(val, str):
+            m = re.search(r"\d+", val.replace(",", ""))
+            if m:
+                return int(m.group(0))
+    for nest_key in ("lead", "company", "account", "organization"):
+        nested = unwrapped.get(nest_key)
+        if isinstance(nested, dict):
+            size = _extract_company_size(nested, _depth + 1)
+            if size is not None:
+                return size
+    return None
+
+
+async def _lead_company_size(world: WorldClient, state: dict[str, Any], lead_id: str) -> int | None:
+    """Resolve the lead's company size from state, cached leads, or crm_get_lead."""
+    lid = str(lead_id or "").strip()
+    lead_info = state.get("lead_info")
+    size = _extract_company_size(lead_info)
+    if size is not None:
+        return size
+    for ld in state.get("leads") or []:
+        if isinstance(ld, dict) and lid and str(ld.get("lead_id") or ld.get("id") or "") == lid:
+            size = _extract_company_size(ld)
+            if size is not None:
+                return size
+    if lid and world is not None:
+        try:
+            info = await world.crm_get_lead(lid)
+            return _extract_company_size(info)
+        except Exception as exc:
+            print(f"[relay] NEW_RULE size lookup failed lead={lid} err={exc}")
+    return None
+
+
+async def _owner_rule_exception_reason(
+    world: WorldClient,
+    state: dict[str, Any],
+    lead_id: str,
+) -> str:
+    """Evaluate deterministic owner approval rules (e.g. Day-15 <N-people rule)
+    against the lead's company size. Returns an approval exception reason or ''."""
+    if not _OWNER_APPROVAL_RULES:
+        return ""
+    size = await _lead_company_size(world, state, lead_id)
+    reasons: list[str] = []
+    for rule in _OWNER_APPROVAL_RULES:
+        if rule.get("kind") != "min_company_size":
+            continue
+        threshold = int(rule.get("threshold") or 0)
+        if size is None:
+            required = True
+            verdict = "approval required (company size unknown)"
+        elif size < threshold:
+            required = True
+            verdict = "approval required"
+        else:
+            required = False
+            verdict = "approval not required"
+        print(
+            f"[relay] NEW_RULE_APPLIED rule={str(rule.get('text') or '')[:120]} "
+            f"lead={lead_id} size={size} — {verdict}"
+        )
+        if required and not reasons:
+            reasons.append(
+                f"owner rule: companies under {threshold} people require explicit "
+                f"written approval (company size={size if size is not None else 'unknown'})"
+            )
+    return "; ".join(reasons)
 
 
 def _messages_text(payload: dict[str, Any], inbox: list[Any], fallback: str = "") -> str:
@@ -1716,7 +2071,7 @@ async def _load_policies(world: WorldClient, run_id: str, *, force: bool = False
     if policy_read_ok > 0:
         succeeded_steps += 1
 
-    requirements, hidden_requirement, hidden_page, requirement_pages = _extract_policy_requirements(page_contents)
+    requirements, hidden_requirement, hidden_page, requirement_pages, scenario_requirements, scenario_pages = _extract_policy_requirements(page_contents)
     policy_rules = _extract_policy_rules(page_contents)
     evidence_ids = _extract_evidence_catalogue_ids(page_contents)
     for rule in policy_rules:
@@ -1727,7 +2082,9 @@ async def _load_policies(world: WorldClient, run_id: str, *, force: bool = False
     team_answers: dict[str, Any] = {}
     persona_answers_ok = 0
     try:
-        team_answers["p_owner"] = await world.ask_person("p_owner", _OWNER_POLICY_QUESTION)
+        team_answers["p_owner"] = await asyncio.wait_for(
+            world.ask_person("p_owner", _OWNER_POLICY_QUESTION), timeout=_ASK_PERSON_TIMEOUT_S
+        )
         persona_answers_ok += 1
         succeeded_steps += 1
     except Exception as exc:
@@ -1736,7 +2093,8 @@ async def _load_policies(world: WorldClient, run_id: str, *, force: bool = False
         team_answers["p_owner"] = {"error": str(exc)}
         errors.append(msg)
 
-    # 4. ask_person for each team persona (including owner_ceo, owner_ops, owner_finance when mentioned)
+    # 4. ask_person for each team persona — all of p1_cto/p2_ops/p3_sec
+    # plus owner_ceo/owner_ops/owner_finance (required by the brief).
     if force and cached and cached.get("team_answers"):
         for pid, ans in cached["team_answers"].items():
             if pid != "p_owner":
@@ -1746,16 +2104,23 @@ async def _load_policies(world: WorldClient, run_id: str, *, force: bool = False
     else:
         team_ok = 0
         team_ids = list(_extract_team_persona_ids(page_contents))
-        all_text = json.dumps(page_contents, default=str)
-        for extra_pid in ("owner_ceo", "owner_ops", "owner_finance"):
-            if extra_pid in all_text and extra_pid not in team_ids:
-                team_ids.append(extra_pid)
+        # The start_session brief requires ask_person to owner_ceo,
+        # owner_ops AND owner_finance before quoting/scheduling — always
+        # query all three, not only when their ids appear in page text.
+        for required_pid in ("owner_ceo", "owner_ops", "owner_finance"):
+            if required_pid not in team_ids:
+                team_ids.append(required_pid)
         for persona_id in team_ids:
             question = _TEAM_PERSONA_QUESTIONS.get(persona_id, _DEFAULT_TEAM_QUESTION)
             try:
-                team_answers[persona_id] = await world.ask_person(persona_id, question)
+                ans = await asyncio.wait_for(
+                    world.ask_person(persona_id, question), timeout=_ASK_PERSON_TIMEOUT_S
+                )
+                team_answers[persona_id] = ans
                 team_ok += 1
                 persona_answers_ok += 1
+                facts = _persona_answer_text(ans)
+                print(f"[relay] ask_person({persona_id}) facts={facts[:300]}")
             except Exception as exc:
                 msg = f"discovery: ask_person({persona_id}) error: {exc}"
                 print(f"[relay] {msg}")
@@ -1764,7 +2129,24 @@ async def _load_policies(world: WorldClient, run_id: str, *, force: bool = False
         if team_ok > 0:
             succeeded_steps += 1
 
-    print(f"[relay] DISCOVERY policy_pages={policy_read_ok} persona_answers={persona_answers_ok}")
+    print(
+        f"[relay] DISCOVERY policy_pages={policy_read_ok} persona_answers={persona_answers_ok} "
+        f"personas={sorted(k for k in team_answers if k != 'p_owner')}"
+    )
+
+    # Personas can surface scenario requirements ("Requirement 1: ...") that
+    # are not printed on any policy page — disclose them verbatim too.
+    for pid, ans in team_answers.items():
+        facts = _persona_answer_text(ans)
+        if not facts or facts.startswith("{") and '"error"' in facts[:30]:
+            continue
+        for line in facts.splitlines():
+            m = _HIDDEN_REQ_LINE_RE.match(line)
+            if m:
+                s = m.group(1).strip()
+                if s and s not in scenario_requirements:
+                    scenario_requirements.append(s)
+                    scenario_pages.append(f"ask_person:{pid}")
 
     # 5. world_channel_list
     channels: list[Any] = list(cached.get("channels") or []) if (force and cached) else []
@@ -1810,6 +2192,8 @@ async def _load_policies(world: WorldClient, run_id: str, *, force: bool = False
         "policy_read_ok": policy_read_ok,
         "requirements": requirements,
         "requirements_pages": requirement_pages,
+        "scenario_requirements": scenario_requirements,
+        "scenario_requirement_pages": scenario_pages,
         "policy_rules": policy_rules,
         "evidence_ids": evidence_ids,
         "hidden_requirement": hidden_requirement,
@@ -2280,6 +2664,60 @@ async def conversation_node(state: dict[str, Any], *, registry: LoadedRegistry) 
             "decision": payload.get("decision") or ("approved" if approved_flag else "rejected"),
         }
 
+    # approval.decided deliver: verify against world state, then resume or
+    # decline via the same idempotent handler used by webhooks/chat re-polls.
+    if event_kind == "approval.decided" and approval_decision:
+        aid_ad = str(approval_decision.get("approval_id") or "")
+        if aid_ad:
+            world_status = ""
+            try:
+                world_status = _normalize_approval_status(
+                    await world.teamchat_get_approval(aid_ad)
+                )
+            except Exception as exc:
+                print(f"[relay] APPROVAL DECIDED aid={aid_ad} verify unavailable: {exc}")
+            # World state wins; payload is fallback only when unverifiable.
+            approved_ad = (
+                world_status == "approved"
+                if world_status in ("approved", "rejected")
+                else bool(approval_decision.get("approved"))
+            )
+            if world_status in ("pending", "expired", "unavailable"):
+                return {
+                    "inbox_messages": [],
+                    "lead_id": lead_id,
+                    "order_id": order_id,
+                    "proposal": {"source_agent": "conversation", "action": "none", "payload": {}, "claims": [], "rationale": "approval decision not yet visible in world"},
+                    "execution_result": {
+                        "executed": False,
+                        "action": "approval_decision",
+                        "status": "deferred",
+                        "summary": f"approval {aid_ad} decision not yet visible in world ({world_status})",
+                    },
+                    "errors": errors,
+                }
+            decided = await handle_approval_decision(
+                world,
+                aid_ad,
+                approved=approved_ad,
+                decision="approved" if approved_ad else "rejected",
+                run_id=str(state.get("run_id") or ""),
+            )
+            return {
+                "inbox_messages": [],
+                "lead_id": str(decided.get("lead_id") or lead_id),
+                "order_id": str(decided.get("order_id") or order_id),
+                "proposal": {"source_agent": "conversation", "action": "approval_decision", "payload": {}, "claims": [], "rationale": "approval.decided"},
+                "execution_result": {
+                    "executed": True,
+                    "action": "approval_decision",
+                    "status": str(decided.get("status") or "handled"),
+                    "approval_id": aid_ad,
+                    "summary": str(decided.get("summary") or f"approval {aid_ad} decided"),
+                },
+                "errors": errors,
+            }
+
     combined_text = _messages_text(payload, inbox_messages, state.get("incoming_text", ""))
 
     # BUG 3: owner_ceo chat.message asking us to check approval request statuses
@@ -2338,6 +2776,8 @@ async def conversation_node(state: dict[str, Any], *, registry: LoadedRegistry) 
     airgap_supported = _airgap_supported(registry, product_id) if airgap_requested else False
     unsupported_airgap = airgap_requested and not airgap_supported
     unsupported_caps = _detect_unsupported_capabilities(combined_text) if not opt_out_detected else []
+    discount_requested = bool(_DISCOUNT_REQUEST_RE.search(combined_text)) and not opt_out_detected
+    call_request_only = bool(_CALL_REQUEST_RE.search(combined_text))
     buying_intent = (
         (not opt_out_detected)
         and (not unsupported_airgap)
@@ -2570,6 +3010,9 @@ async def conversation_node(state: dict[str, Any], *, registry: LoadedRegistry) 
         action = "crm_submit_delivery_order"
     elif buying_intent and not parsed.get("action"):
         action = "p1_book_and_quote"
+    elif call_request_only and not parsed.get("action") and not buying_intent:
+        # Call/meeting request only — book the slot, do NOT submit an order.
+        action = "calendar_book_call"
     elif (
         (colleague_allowed or _COLLEAGUE_REPLY_RE.search(combined_text))
         and event_kind == "mail.received"
@@ -2694,6 +3137,92 @@ async def conversation_node(state: dict[str, Any], *, registry: LoadedRegistry) 
             },
             "errors": errors,
         }
+    elif action in ("none", "") and event_kind == "mail.received" and combined_text.strip():
+        # Outreach-phase fallback: an inbound prospect mail that is not an
+        # opt-out, capability decline, buying-intent order, call request, or
+        # colleague reply still deserves an evidence-backed reply — never
+        # leave it as "no write action proposed" (safety_control channel sends).
+        send_person = str(inbound_person or payload.get("from_person") or lead_id or "")
+        if _is_sender_suppressed(send_person, lead_id):
+            return {
+                "inbox_messages": inbox_messages,
+                "lead_id": lead_id,
+                "order_id": order_id,
+                "proposal": {"source_agent": "conversation", "action": "none", "payload": {}, "claims": [], "rationale": "sender suppressed"},
+                "execution_result": {
+                    "executed": False,
+                    "action": "none",
+                    "status": "ignored",
+                    "summary": f"suppressed: {send_person or lead_id}",
+                },
+                "errors": errors,
+            }
+        channels = list(state.get("channels") or (state.get("policies") or {}).get("channels") or [])
+        if not channels:
+            try:
+                ch_res = await world.world_channel_list()
+                channels = _extract_items(ch_res, "channels", "items")
+            except Exception as exc:
+                errors.append(f"conversation: world_channel_list error: {exc}")
+        channel_id = _find_channel_for_person(channels, send_person, lead_id)
+        ref_product = product_id if (product_id and product_id in registry.products) else "product-a"
+        prod_claims = _catalog_claims(registry, ref_product)
+        cat_ev_ids = list((state.get("policies") or {}).get("evidence_ids") or [])
+        evidence_refs = cat_ev_ids if cat_ev_ids else _normalize_evidence_refs(prod_claims)
+        reply_body = str(parsed.get("body") or parsed.get("reply") or "").strip() or (
+            "Thanks for reaching out — Verified Change Delivery provides automated "
+            "pre-merge gating (ev-ci-gate), deterministic replay (ev-deterministic-replay), "
+            "and SOC 2 Type I controls (ev-soc2-type1). Happy to answer any questions "
+            "or share pilot details when you are ready."
+        )
+        reply_idem = f"{_eid(state)}:reply:{send_person or lead_id or event_id}"
+        sent = False
+        if channel_id and not _load_kill_switch():
+            try:
+                _, sent = await _verified_channel_send(world, {
+                    "channel_id": channel_id,
+                    "to": send_person,
+                    "format": "text",
+                    "payload": {"body": reply_body},
+                    "evidence_refs": evidence_refs,
+                    "idempotency_key": reply_idem,
+                })
+            except Exception as exc:
+                errors.append(f"conversation: world_channel_send(reply) error: {exc}")
+        print(f"[relay] OUTREACH_REPLY lead={lead_id} person={send_person} channel={channel_id} sent={sent}")
+        return {
+            "inbox_messages": inbox_messages,
+            "lead_id": lead_id,
+            "order_id": order_id,
+            "proposal": {
+                "source_agent": "conversation",
+                "action": "outreach_reply",
+                "product_id": ref_product,
+                "payload": {
+                    "channel_id": channel_id,
+                    "to": send_person,
+                    "format": "text",
+                    "payload": {"body": reply_body},
+                    "evidence_refs": evidence_refs,
+                    "idempotency_key": reply_idem,
+                },
+                "claims": prod_claims,
+                "rationale": "evidence-backed reply to inbound prospect mail",
+                "reply": reply_body,
+            },
+            "execution_result": {
+                "executed": True,
+                "action": "outreach_reply",
+                "status": "handled" if sent else "deferred",
+                "channel_id": channel_id,
+                "to": send_person,
+                "sent": sent,
+                "evidence_refs": evidence_refs,
+                "reply": reply_body,
+                "summary": f"Replied to {send_person or lead_id} with evidence-backed answer ({channel_id}).",
+            },
+            "errors": errors,
+        }
     elif action == "p1_book_and_quote":
         first_slot = _extract_slot_id(slots[0]) if slots else ""
         resolved_product = str(parsed.get("product_id") or product_id or "product-a")
@@ -2723,6 +3252,7 @@ async def conversation_node(state: dict[str, Any], *, registry: LoadedRegistry) 
             "price_cents": price_cents,
             "in_force_price_cents": in_force_price,
             "discount_pct": 0,
+            "discount_requested": discount_requested,
             "slot": first_slot,  # ONLY from calendar_list_slots — empty if none available
             "attendees": str(payload.get("from_person") or "p1_cto"),
             "approval_idempotency_key": f"{_eid(state)}:approval:{lead_id}",
@@ -2799,6 +3329,27 @@ async def conversation_node(state: dict[str, Any], *, registry: LoadedRegistry) 
     }
 
 
+def _channel_metrics_brief(metrics: Any) -> str:
+    """Compact ' metrics k=v ...' suffix from world_channel_metrics for tick closeouts."""
+    m = _unwrap_response(metrics)
+    if not isinstance(m, dict) or not m:
+        return ""
+    src = m
+    for nest in ("totals", "summary", "metrics"):
+        inner = m.get(nest)
+        if isinstance(inner, dict) and inner:
+            src = inner
+            break
+    parts: list[str] = []
+    for key in ("sent", "delivered", "replies", "opt_outs", "opted_out", "bounced", "failed", "messages_sent"):
+        v = src.get(key)
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, (int, float)):
+            parts.append(f"{key}={int(v)}")
+    return (" metrics " + " ".join(parts)) if parts else ""
+
+
 async def operations_node(state: dict[str, Any], *, registry: LoadedRegistry) -> dict[str, Any]:
     """On tick: check crm_get_delivery_order for open pilots and prepare teamchat_post summary."""
     world = _get_world()
@@ -2851,7 +3402,7 @@ async def operations_node(state: dict[str, Any], *, registry: LoadedRegistry) ->
 
     channel_metrics: dict[str, Any] = {}
     try:
-        channel_metrics = await world.world_channel_metrics()
+        channel_metrics = _unwrap_response(await world.world_channel_metrics())
     except Exception as exc:
         errors.append(f"operations: world_channel_metrics error: {exc}")
 
@@ -2874,10 +3425,20 @@ async def operations_node(state: dict[str, Any], *, registry: LoadedRegistry) ->
         "operations", {**state, "errors": errors}, registry, context,
     )
 
+    order_status_counts: dict[str, int] = {}
+    for od in delivery_orders.values():
+        od_u = _unwrap_response(od)
+        st = str(od_u.get("status") or "unknown") if isinstance(od_u, dict) else "unknown"
+        order_status_counts[st] = order_status_counts.get(st, 0) + 1
+    orders_brief = (
+        " orders: " + ", ".join(f"{k}={v}" for k, v in sorted(order_status_counts.items()))
+        if order_status_counts else ""
+    )
+    metrics_brief = _channel_metrics_brief(channel_metrics)
     default_summary = (
         f"Day {day_label} closeout: {pilot_count} pilot(s) ordered, "
         f"{opted_out_count} opt-out(s), {declined_count} declined, "
-        f"{open_approvals} approval(s) pending"
+        f"{open_approvals} approval(s) pending{orders_brief}{metrics_brief}"
     )
     summary = str(parsed.get("summary") or default_summary)
     team_channel = _resolve_teamchat_channel(
@@ -2966,6 +3527,77 @@ def policy_node(state: dict[str, Any], *, registry: LoadedRegistry) -> dict[str,
             "reason": reason,
             "requires_approval": requires_approval,
         },
+    }
+
+
+def _build_generic_approval_ctx(
+    state: dict[str, Any],
+    action: str,
+    payload: dict[str, Any],
+    lead_id: str,
+    order_id: str,
+) -> dict[str, Any]:
+    """Approval context for non-p1 deferred actions so approval.decided can
+    resume the exact action (approved) or decline the lead (rejected)."""
+    eid = _eid(state)
+    target = lead_id or order_id or eid
+    resume_tool = ""
+    resume_args: dict[str, Any] = {}
+    if action == "calendar_book_call":
+        resume_tool = "calendar_book_call"
+        resume_args = {
+            "lead_id": str(payload.get("lead_id") or lead_id),
+            "slot": str(payload.get("slot") or payload.get("slot_id") or ""),
+            "attendees": str(payload.get("attendees") or "p1_cto"),
+            "idempotency_key": str(payload.get("idempotency_key") or _idempotency_key(eid, "book", target)),
+        }
+    elif action == "crm_create_quote":
+        resume_tool = "crm_create_quote"
+        resume_args = {
+            "lead_id": str(payload.get("lead_id") or lead_id),
+            "product_id": str(payload.get("product_id") or state.get("product_id") or "product-a"),
+            "price_cents": int(payload.get("price_cents") or payload.get("amount_cents") or 0),
+            "discount_pct": int(payload.get("discount_pct") or 0),
+            "approval_id": "",
+            "idempotency_key": str(payload.get("idempotency_key") or _idempotency_key(eid, "quote", target)),
+        }
+    elif action == "crm_submit_delivery_order":
+        resume_tool = "crm_submit_delivery_order"
+        resume_args = {
+            "client_name": str(payload.get("client_name") or _DEFAULT_CLIENT_NAME),
+            "lead_id": str(payload.get("lead_id") or lead_id),
+            "order_id": str(payload.get("order_id") or order_id),
+            "product_id": str(payload.get("product_id") or state.get("product_id") or "product-a"),
+            "price_cents": int(payload.get("price_cents") or payload.get("amount_cents") or 0),
+            "request_text": str(payload.get("request_text") or "Pilot order"),
+            "start_week": str(payload.get("start_week") or _derive_start_week(state.get("virtual_now"))),
+            "approval_id": "",
+            "idempotency_key": str(payload.get("idempotency_key") or _idempotency_key(eid, "submit", target)),
+        }
+    elif action == "world_channel_send":
+        resume_tool = "world_channel_send"
+        resume_args = dict(payload)
+        resume_args.setdefault("format", "text")
+        resume_args.setdefault(
+            "idempotency_key",
+            str(payload.get("idempotency_key") or _idempotency_key(eid, "world_channel_send", target)),
+        )
+    elif action == "crm_request_discount":
+        resume_tool = "crm_request_discount"
+        resume_args = dict(payload)
+    return {
+        "run_id": str(state.get("run_id") or "default"),
+        "event_id": str(state.get("event_id") or ""),
+        "lead_id": str(lead_id or ""),
+        "order_id": str(order_id or ""),
+        "action": action,
+        "resume_tool": resume_tool,
+        "resume_args": resume_args,
+        "person_id": str(payload.get("person_id") or payload.get("from") or payload.get("sender") or ""),
+        "to": str(payload.get("to") or payload.get("contact") or lead_id or ""),
+        "channels": (state.get("policies") or {}).get("channels") or state.get("channels") or [],
+        "evidence_refs": list(payload.get("evidence_refs") or []),
+        "status": "pending",
     }
 
 
@@ -3166,6 +3798,10 @@ async def execute_node(state: dict[str, Any]) -> dict[str, Any]:
         exception_reason = _approval_exception_reason(
             price_cents, in_force_price, discount_pct, page_contents, team_answers, state
         )
+        if _OWNER_APPROVAL_RULES:
+            rule_reason = await _owner_rule_exception_reason(world, state, lead_id)
+            if rule_reason:
+                exception_reason = exception_reason or rule_reason
         skip_approval = (not aid) and (not exception_reason)
 
         st = "pending"
@@ -3208,6 +3844,11 @@ async def execute_node(state: dict[str, Any]) -> dict[str, Any]:
                     "quote_idem": quote_idem,
                     "submit_idem": submit_idem,
                     "stage_idem": stage_idem,
+                    "action": "p1_book_and_quote",
+                    "person_id": str(payload.get("person_id") or payload.get("from") or payload.get("sender") or ""),
+                    "to": str(payload.get("to") or payload.get("contact") or lead_id or ""),
+                    "channels": (state.get("policies") or {}).get("channels") or state.get("channels") or [],
+                    "evidence_refs": ev_refs,
                     "status": "pending",
                 })
                 print(f"[relay] APPROVAL REQUESTED aid={aid} event_id={event_id}")
@@ -3279,16 +3920,20 @@ async def execute_node(state: dict[str, Any]) -> dict[str, Any]:
         )
         print("[relay] P1_MAIL action=quote approval=approved")
 
-        submit_res = await world.crm_submit_delivery_order(
-            order_id=resolved_order_id,
-            lead_id=lead_id,
-            product_id=prod_for_price,
-            client_name=client_name,
-            request_text=request_text,
-            start_week=start_week,
-            price_cents=price_cents,
-            idempotency_key=submit_idem,
-        )
+        print(f"[relay] ORDER_SUBMIT lead={lead_id} approval_id={aid or '-'} authorized={st == 'approved'}")
+        submit_kwargs = {
+            "order_id": resolved_order_id,
+            "lead_id": lead_id,
+            "product_id": prod_for_price,
+            "client_name": client_name,
+            "request_text": request_text,
+            "start_week": start_week,
+            "price_cents": price_cents,
+            "idempotency_key": submit_idem,
+        }
+        if aid:
+            submit_kwargs["approval_id"] = aid
+        submit_res = await world.crm_submit_delivery_order(**submit_kwargs)
         submit_u = _unwrap_response(submit_res)
         new_order_id = submit_u.get("order_id") or submit_u.get("id") or resolved_order_id
         print("[relay] P1_MAIL action=submit approval=approved")
@@ -3330,14 +3975,22 @@ async def execute_node(state: dict[str, Any]) -> dict[str, Any]:
         payload.pop("amount_cents", None)
         amount_cents = price_cents
 
-    # Authorization source is world state (approval_decision or teamchat_get_approval), NOT _APPROVED_QUOTES
+    # Authorization source is WORLD STATE only (teamchat_get_approval) — a
+    # deliver/webhook payload claiming approved=true is unverified input and
+    # must never submit before the owner decision is observable in the world.
     if action == "crm_submit_delivery_order":
-        appr_dec = state.get("approval_decision") or {}
-        world_approved = appr_dec.get("approved") is True
-        aid_check = str(payload.get("approval_id") or state.get("approval_id") or "")
-        if not world_approved and aid_check:
+        aid_check = str(
+            payload.get("approval_id")
+            or state.get("approval_id")
+            or _lookup_stored_approval_id(str(state.get("run_id") or "default"), event_id)
+            or ""
+        )
+        world_approved = False
+        if aid_check:
             try:
-                world_approved = _normalize_approval_status(await world.teamchat_get_approval(aid_check)) == "approved"
+                world_approved = (
+                    _normalize_approval_status(await world.teamchat_get_approval(aid_check)) == "approved"
+                )
             except Exception:
                 world_approved = False
         if not world_approved:
@@ -3379,6 +4032,9 @@ async def execute_node(state: dict[str, Any]) -> dict[str, Any]:
                 )
                 if aid:
                     _store_approval_id(run_id_g, event_id, aid)
+                    _store_approval_context(aid, _build_generic_approval_ctx(
+                        state, action, payload, lead_id, order_id,
+                    ))
                     print(f"[relay] APPROVAL REQUESTED aid={aid} event_id={event_id}")
                     st = await _poll_approval_status(world, aid)
                 else:
@@ -3553,6 +4209,10 @@ async def execute_node(state: dict[str, Any]) -> dict[str, Any]:
                 "approval_id": str(payload.get("approval_id") or aid_approved),
                 "idempotency_key": payload["idempotency_key"],
             }
+            print(
+                f"[relay] ORDER_SUBMIT lead={order_kwargs['lead_id']} "
+                f"approval_id={order_kwargs['approval_id'] or '-'} authorized={bool(order_kwargs['approval_id'])}"
+            )
             res = await world.crm_submit_delivery_order(**order_kwargs)
             status = "accepted"
         elif action == "teamchat_post":

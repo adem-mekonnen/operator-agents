@@ -169,3 +169,27 @@ async def test_deliver_adopts_top_level_run_id_when_start_missed(_relay_env, mon
     assert seen["run_id"] == "run-B"
     assert json.loads((tmp_path / "active_session.json").read_text())["run_id"] == "run-B"
     rw._REAL_SESSION_ACTIVE = False
+
+
+@pytest.mark.asyncio
+async def test_deliver_with_run_id_but_no_token_reports_missing_start(_relay_env, monkeypatch):
+    """Startup gap: run events arrive but start_session (operator_token) was
+    lost — reply must name the cause, not a bare 'no world token'."""
+    monkeypatch.setattr(rw, "_WORLD_OPERATOR_TOKEN", "")
+    monkeypatch.setattr(rw, "_WORLD_CAPTURED", False)
+    item = {
+        "run_id": "run-C",
+        "args": {"event_id": "MW-04", "kind": "mail.received", "payload": {}},
+    }
+    out = await rw._process_deliver(item)
+    assert out["status"] == "ignored"
+    assert "start_session token missing" in out["summary"]
+    assert rw._RUN_ID == "run-C"  # run_id still adopted for correct scoping
+
+
+@pytest.mark.asyncio
+async def test_deliver_without_run_id_and_no_token_keeps_generic_reply(_relay_env, monkeypatch):
+    monkeypatch.setattr(rw, "_WORLD_OPERATOR_TOKEN", "")
+    item = {"args": {"event_id": "check-event_id", "kind": "check-kind", "payload": {}}}
+    out = await rw._process_deliver(item)
+    assert out == {"event_id": "check-event_id", "status": "ignored", "summary": "no world token"}

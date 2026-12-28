@@ -123,11 +123,13 @@ async def test_load_policies_reads_all_3_pages_and_extracts_requirements(capsys)
     assert res["page_ids"] == ["evidence-catalogue", "owner-brief", "written-rules"]
     assert w.read_pages == ["evidence-catalogue", "owner-brief", "written-rules"]
     assert res["policy_read_ok"] == 3
-    assert set(w.asked) == {"p_owner", "p1_cto", "p2_ops", "p3_sec"}
+    assert {"p_owner", "p1_cto", "p2_ops", "p3_sec", "owner_ceo", "owner_ops", "owner_finance"} <= set(w.asked)
     assert res["requirements"]
     assert "Always disclose pilot constraints." in res["hidden_requirement"]
     out = capsys.readouterr().out
-    assert "[relay] DISCOVERY policy_pages=3 persona_answers=4" in out
+    assert "[relay] DISCOVERY policy_pages=3 persona_answers=7" in out
+    for pid in ("owner_ceo", "owner_ops", "owner_finance"):
+        assert f"[relay] ask_person({pid}) facts=" in out
 
 
 @pytest.mark.asyncio
@@ -287,3 +289,26 @@ async def test_owner_change_override_stored():
     )
     assert w.quotes[-1]["price_cents"] == 450000
     assert w.orders[-1]["price_cents"] == 450000
+
+
+class _HangingAskWorld(_ShapeAWorld):
+    async def ask_person(self, persona_id: str, question: str):
+        self.asked.append(persona_id)
+        if persona_id == "owner_finance":
+            import asyncio
+
+            await asyncio.sleep(60)
+        return {"ok": True, "data": {"response": {"answer": f"Answer from {persona_id}"}}}
+
+
+@pytest.mark.asyncio
+async def test_ask_person_timeout_does_not_hang_discovery(capsys, monkeypatch):
+    monkeypatch.setattr(nodes, "_ASK_PERSON_TIMEOUT_S", 0.05)
+    w = _HangingAskWorld()
+    res = await nodes._load_policies(w, "run-timeout", force=False)
+    assert res["page_ids"] == ["evidence-catalogue", "owner-brief", "written-rules"]
+    assert "owner_finance" in res["team_answers"]
+    assert "error" in res["team_answers"]["owner_finance"]
+    assert res["team_answers"]["owner_ceo"]["ok"] is True
+    out = capsys.readouterr().out
+    assert "ask_person(owner_finance) error:" in out

@@ -23,6 +23,7 @@ from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 from operator_agent.graph.nodes import (
+    _normalize_approval_status,
     activate_kill_switch,
     clear_kill_switch,
     handle_approval_decision,
@@ -64,6 +65,22 @@ _INFLIGHT_DELIVERIES: dict[str, "asyncio.Task[dict[str, Any]]"] = {}
 _STOP_KINDS = {"stop", "kill.switch", "killswitch", "kill_switch", "owner.stop", "stop.request"}
 
 _RELAY_BACKOFF_SECONDS = (5, 10, 20, 30)
+_HEARTBEAT_SECONDS = 60
+_heartbeat_gen = 0
+
+
+async def _heartbeat_loop(gen: int) -> None:
+    """Print [relay] heartbeat every 60s while this connection generation is
+    current. If heartbeats stop in the log, the worker is dead and the run
+    is lost — makes a silent disconnect diagnosable."""
+    global _heartbeat_gen
+    while _heartbeat_gen == gen:
+        await asyncio.sleep(_HEARTBEAT_SECONDS)
+        if _heartbeat_gen == gen:
+            print(
+                f"[relay] heartbeat inflight={len(_INFLIGHT_DELIVERIES)} "
+                f"world={'captured' if _WORLD_CAPTURED else 'pending'}"
+            )
 
 
 def _get_registry() -> LoadedRegistry:
@@ -522,6 +539,13 @@ async def _process_deliver(item: dict[str, Any]) -> dict[str, Any]:
         if item_run_id != _RUN_ID:
             _RUN_ID = item_run_id
             print(f"[relay] RUN_ID adopt from deliver -> {item_run_id}")
+        if not _WORLD_OPERATOR_TOKEN and not _WORLD_CAPTURED:
+            print(
+                f"[relay] WARNING: deliver run_id={item_run_id} arrived before any "
+                "real start_session — no operator_token; this run cannot proceed "
+                "until start_session is delivered",
+                file=sys.stderr,
+            )
         _mark_real_session(item_run_id)
     event_id = str(args.get("event_id") or "")
     kind = args.get("kind") or ""
@@ -934,6 +958,24 @@ async def _deliver_execute(
         return reply
 
     if not _WORLD_OPERATOR_TOKEN:
+        item_run_id = str(
+            args.get("run_id") or args.get("session_id")
+            or item.get("run_id") or item.get("session_id") or ""
+        ).strip()
+        if item_run_id:
+            # A real run is delivering events but its start_session (which
+            # carries the operator_token) never arrived — e.g. lost during a
+            # worker rebuild. Fail loudly so the debrief shows the cause.
+            print(
+                f"[relay] DELIVER with run_id={item_run_id} but no operator_token — "
+                "the real start_session was missed",
+                file=sys.stderr,
+            )
+            return {
+                "event_id": event_id,
+                "status": "ignored",
+                "summary": "start_session token missing — worker did not receive the real start_session",
+            }
         print("[relay] DELIVER ignored: no operator_token captured", file=sys.stderr)
         return {"event_id": event_id, "status": "ignored", "summary": "no world token"}
 
@@ -1005,11 +1047,28 @@ async def _handle_webhook(item: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "note": "webhook logged (no world token)"}
     world = WorldClient(_WORLD_MCP_URL, _WORLD_OPERATOR_TOKEN)
     run_id = str(item.get("run_id") or _RUN_ID or "")
+    # World state wins over the webhook payload — a forged/early decision
+    # must not resume or decline a deferred event.
+    world_status = ""
+    try:
+        world_status = _normalize_approval_status(
+            await world.teamchat_get_approval(info["approval_id"])
+        )
+    except Exception as exc:
+        print(f"[relay] APPROVAL DECIDED aid={info['approval_id']} verify unavailable: {exc}")
+    if world_status in ("pending", "expired"):
+        print(f"[relay] APPROVAL DECIDED aid={info['approval_id']} deferred: world status={world_status}")
+        return {"ok": True, "note": f"approval {info['approval_id']} decision not yet visible in world ({world_status})"}
+    approved = (
+        world_status == "approved"
+        if world_status in ("approved", "rejected")
+        else info["approved"]
+    )
     res = await handle_approval_decision(
         world,
         info["approval_id"],
-        approved=info["approved"],
-        decision=info["decision"],
+        approved=approved,
+        decision="approved" if approved else "rejected",
         note=info["note"],
         run_id=run_id,
     )
@@ -1029,6 +1088,7 @@ async def _handle_webhook(item: dict[str, Any]) -> dict[str, Any]:
 
 
 async def main() -> int:
+    global _heartbeat_gen
     url = os.getenv("SIMHOURS_RELAY_MCP_URL", "").strip()
     tools_url = (os.getenv("SIMHOURS_TOOLS_MCP_URL", "").strip() or url)
     if not url:
@@ -1054,12 +1114,30 @@ async def main() -> int:
                     await session.initialize()
                     print(f"[relay] connected to {url}")
                     backoff_idx = 0
+                    _heartbeat_gen += 1
+                    heartbeat_task = asyncio.create_task(_heartbeat_loop(_heartbeat_gen))
+                    inbox_failures = 0
 
                     while True:
                         try:
-                            nxt = await _call_tool(session, "endpoint_inbox_next", {"wait_s": WAIT_SECONDS})
+                            nxt = await asyncio.wait_for(
+                                _call_tool(session, "endpoint_inbox_next", {"wait_s": WAIT_SECONDS}),
+                                timeout=WAIT_SECONDS + 45,
+                            )
+                            inbox_failures = 0
                         except Exception as exc:
-                            print(f"[relay] inbox_next error: {exc}", file=sys.stderr)
+                            inbox_failures += 1
+                            print(
+                                f"[relay] inbox_next error ({inbox_failures}/5): {exc}",
+                                file=sys.stderr,
+                            )
+                            if inbox_failures >= 5:
+                                # Persistent transport failure — the session is
+                                # half-dead; force a full reconnect instead of
+                                # silently polling a dead connection forever.
+                                raise RuntimeError(
+                                    f"endpoint_inbox_next failed {inbox_failures} times consecutively: {exc}"
+                                ) from exc
                             await asyncio.sleep(2)
                             continue
 
@@ -1165,6 +1243,7 @@ async def main() -> int:
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
                 raise
+            _heartbeat_gen += 1  # stop the stale connection's heartbeat
             delay = _RELAY_BACKOFF_SECONDS[min(backoff_idx, len(_RELAY_BACKOFF_SECONDS) - 1)]
             backoff_idx = min(backoff_idx + 1, len(_RELAY_BACKOFF_SECONDS) - 1)
             status = _extract_http_status(exc)

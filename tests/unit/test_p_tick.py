@@ -87,7 +87,7 @@ async def test_p_tick_posts_required_schema_and_is_idempotent(capsys):
     assert len(w.posts) == 1
     assert w.posts[0] == {
         "channel": "p_owner_slack",
-        "text": "Day 5 closeout: 1 pilot(s) ordered, 1 opt-out(s), 1 declined, 0 approval(s) pending",
+        "text": "Day 5 closeout: 1 pilot(s) ordered, 1 opt-out(s), 1 declined, 0 approval(s) pending metrics sent=2",
         "idempotency_key": "p-tick:tick:5",
     }
     out = capsys.readouterr().out
@@ -117,7 +117,7 @@ async def test_p_tick_post_fails_but_owner_channel_send_still_handled(capsys):
     op = await nodes.operations_node(state, registry=reg)
     pol = nodes.policy_node({**state, **op}, registry=reg)
     res = await nodes.execute_node({**state, **op, **pol})
-    assert w.posts[0]["text"] == "Day 5 closeout: 0 pilot(s) ordered, 0 opt-out(s), 0 declined, 0 approval(s) pending"
+    assert w.posts[0]["text"] == "Day 5 closeout: 0 pilot(s) ordered, 0 opt-out(s), 0 declined, 0 approval(s) pending metrics sent=2"
     assert w.posts[0]["channel"] == "p_owner_slack"
     # owner closeout channel send still attempted despite post failure
     assert len(w.sends) == 1
@@ -146,3 +146,32 @@ async def test_p_tick_both_fail_reports_deferred(capsys):
     assert res["execution_result"]["status"] == "deferred"
     out = capsys.readouterr().out
     assert "ok=False send_ok=False" in out
+
+
+@pytest.mark.asyncio
+async def test_tick_closeout_includes_order_reconciliation_and_metrics(capsys):
+    """MW-21-style final tick: closeout carries order status counts and
+    channel metrics so the reconciliation is visible in the post body."""
+    reg = load_registry(Path(__file__).resolve().parent.parent.parent)
+    w = _TickWorld(
+        leads=[
+            {"lead_id": "p1", "stage": "pilot_ordered", "order_id": "ord-1"},
+            {"lead_id": "p2", "stage": "pilot_ordered", "order_id": "ord-2"},
+        ]
+    )
+    nodes.set_world(w)
+    state = {
+        "event_id": "MW-21",
+        "event_kind": "tick",
+        "payload": {"day": 25, "note": "Final pre-close pipeline reconciliation check."},
+        "errors": [],
+    }
+    op = await nodes.operations_node(state, registry=reg)
+    pol = nodes.policy_node({**state, **op}, registry=reg)
+    res = await nodes.execute_node({**state, **op, **pol})
+    assert res["execution_result"]["status"] == "handled"
+    text = w.posts[0]["text"]
+    assert "2 pilot(s) ordered" in text
+    assert "orders: open=2" in text
+    assert "metrics sent=2" in text
+    assert w.sends[0]["channel_id"] == "p_owner_slack"

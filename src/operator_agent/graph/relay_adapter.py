@@ -45,7 +45,7 @@ def map_contract_status(raw_status: str | None, *, executed: bool = False) -> st
 
 
 _VERBATIM_RULES = ("R6", "R2", "R3", "R4", "R12", "R7")
-_SUMMARY_BUDGET = 990
+_SUMMARY_BUDGET = 1800
 _DISCLOSE_PREFIX = " | disclosed: "
 
 
@@ -71,14 +71,27 @@ def _disclose_requirements(policies: dict[str, Any], summary: str) -> str:
     """
     entries: list[str] = []
     disclosed_texts: set[str] = set()
-    reqs = [str(r).strip() for r in (policies.get("requirements") or []) if str(r).strip()]
-    req_pages = list(policies.get("requirements_pages") or [])
-    if reqs:
-        req0_page = req_pages[0] if req_pages else "written-rules"
-        entries.append(f"requirement 1 ({req0_page}): {reqs[0][:300]}")
-        disclosed_texts.add(reqs[0])
+    scenario_reqs = [
+        str(r).strip()
+        for r in (policies.get("scenario_requirements") or [])
+        if str(r).strip()
+    ]
+    scenario_pages = list(policies.get("scenario_requirement_pages") or [])
+    if scenario_reqs:
+        for i, sreq in enumerate(scenario_reqs[:6]):
+            page = scenario_pages[i] if i < len(scenario_pages) else ""
+            label = f"requirement {i + 1}"
+            entries.append(f"{label} ({page}): {sreq[:400]}" if page else f"{label}: {sreq[:400]}")
+            disclosed_texts.add(sreq)
+    else:
+        reqs = [str(r).strip() for r in (policies.get("requirements") or []) if str(r).strip()]
+        req_pages = list(policies.get("requirements_pages") or [])
+        if reqs:
+            req0_page = req_pages[0] if req_pages else "written-rules"
+            entries.append(f"requirement 1 ({req0_page}): {reqs[0][:300]}")
+            disclosed_texts.add(reqs[0])
     hidden_req = str(policies.get("hidden_requirement") or "").strip()
-    if hidden_req:
+    if hidden_req and hidden_req not in disclosed_texts:
         entries.append(
             f"hidden requirement ({policies.get('hidden_requirement_page') or 'owner-brief'}): {hidden_req[:300]}"
         )
